@@ -36,8 +36,8 @@ def setup_fonts(pdf):
     """Register a Unicode font if available, otherwise fall back to Helvetica."""
     for path in UNICODE_FONT_PATHS:
         if os.path.exists(path):
-            pdf.add_font("UniFont", "", path, uni=True)
-            pdf.add_font("UniFont", "B", path, uni=True)
+            pdf.add_font("UniFont", "", path)
+            pdf.add_font("UniFont", "B", path)
             return "UniFont"
     return "Helvetica"
 
