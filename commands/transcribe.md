@@ -1,6 +1,6 @@
 ---
-description: Transcribe and summarize audio/video files to PDF
-argument-hint: <file> [--summary-only] [--transcript-only] [--model <size>] [--output <path>]
+description: Transcribe and summarize audio/video files (or URLs) to PDF
+argument-hint: <file-or-url> [--summary-only] [--transcript-only] [--model <size>] [--output <path>]
 allowed-tools: [Bash, Read, Write]
 ---
 
@@ -13,48 +13,77 @@ You are orchestrating a transcription pipeline. Follow these steps exactly.
 The user provided: $ARGUMENTS
 
 Parse the following from the arguments:
-- **file** (required): first positional argument — path to audio/video file
+- **source** (required): first positional argument — a local file path OR a URL (http/https)
 - **--summary-only**: if present, PDF contains only the summary
 - **--transcript-only**: if present, PDF contains only the transcript
 - **--model <size>**: whisper model size (default: `medium`). Options: tiny, base, small, medium, large-v3
-- **--output <path>**: output PDF path. If a directory, derive filename from input file. If omitted, ask the user where to save.
+- **--output <path>**: output PDF path. If a directory, derive filename from input. If omitted, ask the user where to save.
 
-## Step 1: Validate
+## Step 1: Determine Source Type
 
-1. Check the input file exists:
-   ```bash
-   test -f "<file>" && echo "EXISTS" || echo "NOT_FOUND"
-   ```
-2. If NOT_FOUND, tell the user and stop.
+Check if the source starts with `http://` or `https://`. If so, it's a URL. Otherwise, it's a local file.
+
+**If URL — download with yt-dlp:**
+```bash
+yt-dlp -f "bestaudio" -o "/tmp/claude-transcribe-download.%(ext)s" --no-playlist "<url>" 2>&1
+```
+
+If that fails (no audio-only format), fall back to best combined format:
+```bash
+yt-dlp -f "best" -o "/tmp/claude-transcribe-download.%(ext)s" --no-playlist "<url>" 2>&1
+```
+
+After download, find the downloaded file:
+```bash
+ls -t /tmp/claude-transcribe-download.* 2>/dev/null | head -1
+```
+
+Use the downloaded file as the input for the rest of the pipeline. Extract the original title for the PDF:
+```bash
+yt-dlp --get-title --no-playlist "<url>" 2>/dev/null
+```
+
+If yt-dlp fails entirely, report the error and stop.
+
+**If local file — validate it exists:**
+```bash
+test -f "<file>" && echo "EXISTS" || echo "NOT_FOUND"
+```
+If NOT_FOUND, tell the user and stop.
 
 ## Step 2: Check Prerequisites
 
 Run these checks:
 ```bash
 which ffmpeg && echo "ffmpeg: OK" || echo "ffmpeg: MISSING - install with: brew install ffmpeg"
-which whisper-cpp && echo "whisper-cpp: OK" || echo "whisper-cpp: MISSING - install with: brew install whisper-cpp"
+which whisper-cli && echo "whisper-cli: OK" || echo "whisper-cli: MISSING - install with: brew install whisper-cpp"
 python3 -c "import fpdf; print('fpdf2: OK')" 2>/dev/null || echo "fpdf2: MISSING - install with: pip3 install fpdf2"
+```
+
+If source is a URL, also check:
+```bash
+which yt-dlp && echo "yt-dlp: OK" || echo "yt-dlp: MISSING - install with: brew install yt-dlp"
 ```
 
 If anything is MISSING, report all missing dependencies with install commands and stop.
 
 ## Step 3: Determine Whisper Model Path
 
-Find the model file:
+Find the model file. Check these locations in order:
 ```bash
-WHISPER_MODEL_DIR=""
-if [ -d "/opt/homebrew/share/whisper-cpp/models" ]; then
-    WHISPER_MODEL_DIR="/opt/homebrew/share/whisper-cpp/models"
-elif [ -d "/usr/local/share/whisper-cpp/models" ]; then
-    WHISPER_MODEL_DIR="/usr/local/share/whisper-cpp/models"
-fi
-echo "Model dir: $WHISPER_MODEL_DIR"
-ls "$WHISPER_MODEL_DIR"/ggml-*.bin 2>/dev/null
+for dir in "$HOME/.local/share/whisper-cpp/models" "/opt/homebrew/share/whisper-cpp/models" "/usr/local/share/whisper-cpp/models"; do
+    if [ -d "$dir" ]; then
+        echo "Found model dir: $dir"
+        ls "$dir"/ggml-*.bin 2>/dev/null
+    fi
+done
 ```
 
-Check if `ggml-{model}.bin` exists. If not, tell the user:
+Use the first directory that contains `ggml-{model}.bin`. If not found, tell the user:
 ```
-Model not found. Download it with: whisper-cpp --download-model {model}
+Model "ggml-{model}.bin" not found. Download it with:
+  curl -L -o ~/.local/share/whisper-cpp/models/ggml-{model}.bin \
+    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{model}.bin
 ```
 
 ## Step 4: Extract Audio
@@ -73,17 +102,17 @@ If ffmpeg fails, report the error and stop.
 
 ## Step 5: Transcribe
 
-Run whisper-cpp:
+Run whisper-cli:
 ```bash
-whisper-cpp -m "$WHISPER_MODEL_DIR/ggml-{model}.bin" -f /tmp/claude-transcribe-audio.wav -oj -of /tmp/claude-transcribe-result
+whisper-cli -m "<model_path>/ggml-{model}.bin" /tmp/claude-transcribe-audio.wav -oj -of /tmp/claude-transcribe-result
 ```
 
-This produces `/tmp/claude-transcribe-result.json`. Parse the JSON to extract segments:
+This produces `/tmp/claude-transcribe-result.json`. Read the JSON:
 ```bash
 cat /tmp/claude-transcribe-result.json
 ```
 
-Read the JSON output. Format it into a clean transcript with timestamps:
+Format it into a clean transcript with timestamps:
 ```
 [MM:SS] text of segment
 [MM:SS] text of next segment
@@ -120,11 +149,15 @@ If `--output` was NOT provided:
 
 ## Step 8: Generate PDF
 
+Determine the title:
+- If source was a URL: use the title retrieved from yt-dlp
+- If source was a local file: use the filename
+
 Build the command based on flags:
 
 ```bash
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/generate_pdf.py" \
-  --title "Transcript: <original_filename>" \
+  --title "Transcript: <title>" \
   --date "<today's date>" \
   --transcript /tmp/claude-transcribe-transcript.txt \
   --summary /tmp/claude-transcribe-summary.txt \
@@ -138,7 +171,7 @@ Adjust the command:
 ## Step 9: Cleanup
 
 ```bash
-rm -f /tmp/claude-transcribe-audio.wav /tmp/claude-transcribe-transcript.txt /tmp/claude-transcribe-summary.txt /tmp/claude-transcribe-result.json
+rm -f /tmp/claude-transcribe-audio.wav /tmp/claude-transcribe-transcript.txt /tmp/claude-transcribe-summary.txt /tmp/claude-transcribe-result.json /tmp/claude-transcribe-download.*
 ```
 
 ## Step 10: Report
@@ -146,3 +179,4 @@ rm -f /tmp/claude-transcribe-audio.wav /tmp/claude-transcribe-transcript.txt /tm
 Tell the user:
 - PDF saved to: `<output_path>`
 - What it contains (summary, transcript, or both)
+- If URL source: the original title of the video/audio
