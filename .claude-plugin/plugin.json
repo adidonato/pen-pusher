@@ -1,0 +1,8 @@
+{
+  "name": "pen-pusher",
+  "description": "Transcribe and summarize audio/video files to PDF using whisper.cpp and Claude",
+  "version": "1.0.0",
+  "author": {
+    "name": "adidonato"
+  }
+}
